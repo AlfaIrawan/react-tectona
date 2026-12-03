@@ -14,6 +14,12 @@ import { serviceApiBase } from './gatewayBase'
 
 const BASE_URL = serviceApiBase('/api/notification-service', import.meta.env.VITE_NOTIFICATION_API_URL)
 
+// The notifications accessory can lack service authorization while Identity Lite's
+// session is still valid. Only this service opts out of handling a downstream 401 globally.
+function notificationFetch(path: string, init?: RequestInit): Promise<Response> {
+  return apiFetch(path, init, undefined, { unauthorized: 'return-response' })
+}
+
 function notificationWebSocketBaseUrl(): string {
   const override = (import.meta.env.VITE_NOTIFICATION_API_URL as string | undefined)?.replace(/\/$/, '')
   if (override) return override
@@ -144,6 +150,7 @@ export interface NotificationListParams {
 
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
+    if (res.status === 401) throw new Error('Notifications are unavailable.')
     const text = await res.text()
     throw new Error(text || `HTTP ${res.status}`)
   }
@@ -153,46 +160,48 @@ async function handleResponse<T>(res: Response): Promise<T> {
 /**
  * List notifications. Requires app_id and user_id.
  */
-export async function fetchNotifications(params: NotificationListParams & {
+type NotificationPageParams = NotificationListParams & {
   page?: number
   page_size?: number
   unread_only?: boolean
-}): Promise<NotificationListResponse> {
-  const { app_id, user_id, page = 1, page_size = 20, unread_only } = params
-  const sp = new URLSearchParams()
-  sp.set('app_id', app_id)
-  sp.set('user_id', user_id)
-  sp.set('page', String(page))
-  sp.set('page_size', String(page_size))
+  signal?: AbortSignal
+}
+
+export async function fetchNotificationPage(params: NotificationPageParams): Promise<Omit<NotificationListResponse, 'unread_count'>> {
+  const { app_id, user_id, page = 1, page_size = 20, unread_only, signal } = params
+  const sp = new URLSearchParams({ app_id, user_id, page: String(page), page_size: String(page_size) })
   if (unread_only) sp.set('is_read', 'false')
-  const res = await apiFetch(`${BASE_URL}/v1/notifications?${sp}`)
+  const res = await notificationFetch(`${BASE_URL}/v1/notifications?${sp}`, { signal })
   const data = await handleResponse<{
     notifications: NotificationApiBackend[]
     total: number
     page: number
     page_size: number
   }>(res)
-  const unreadRes = await apiFetch(
-    `${BASE_URL}/v1/notifications/unread-count?app_id=${encodeURIComponent(app_id)}&user_id=${encodeURIComponent(user_id)}`
-  )
-  const unreadData = await handleResponse<{ unread_count: number }>(unreadRes)
   return {
-    notifications: data.notifications.map(mapBackendToFrontend),
+    notifications: data.notifications
+      .filter((notification) => notification.app_id === app_id && notification.user_id === user_id)
+      .map(mapBackendToFrontend),
     total: data.total,
     page: data.page,
     page_size: data.page_size,
-    unread_count: unreadData.unread_count,
   }
+}
+
+export async function fetchNotifications(params: NotificationPageParams): Promise<NotificationListResponse> {
+  const data = await fetchNotificationPage(params)
+  const unread = await fetchUnreadCount(params)
+  return { ...data, unread_count: unread.unread_count }
 }
 
 /**
  * Get unread notification count. Requires app_id and user_id.
  */
-export async function fetchUnreadCount(params: { app_id: string; user_id: string }): Promise<UnreadCountResponse> {
+export async function fetchUnreadCount(params: { app_id: string; user_id: string; signal?: AbortSignal }): Promise<UnreadCountResponse> {
   const sp = new URLSearchParams()
   sp.set('app_id', params.app_id)
   sp.set('user_id', params.user_id)
-  const res = await apiFetch(`${BASE_URL}/v1/notifications/unread-count?${sp}`)
+  const res = await notificationFetch(`${BASE_URL}/v1/notifications/unread-count?${sp}`, { signal: params.signal })
   const data = await handleResponse<{ unread_count: number }>(res)
   return { unread_count: data.unread_count }
 }
@@ -208,11 +217,12 @@ export async function markNotificationRead(
   sp.set('app_id', params.app_id)
   sp.set('user_id', params.user_id)
   sp.set('is_read', 'true')
-  const res = await apiFetch(`${BASE_URL}/v1/notifications/${id}/read?${sp}`, {
+  const res = await notificationFetch(`${BASE_URL}/v1/notifications/${id}/read?${sp}`, {
     method: 'PATCH',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
   })
   if (!res.ok) {
+    if (res.status === 401) throw new Error('Notifications are unavailable.')
     const text = await res.text()
     throw new Error(text || `HTTP ${res.status}`)
   }
@@ -228,11 +238,12 @@ export async function markAllNotificationsRead(params: {
   const sp = new URLSearchParams()
   sp.set('app_id', params.app_id)
   sp.set('user_id', params.user_id)
-  const res = await apiFetch(`${BASE_URL}/v1/notifications/mark-all-read?${sp}`, {
+  const res = await notificationFetch(`${BASE_URL}/v1/notifications/mark-all-read?${sp}`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
   })
   if (!res.ok) {
+    if (res.status === 401) throw new Error('Notifications are unavailable.')
     const text = await res.text()
     throw new Error(text || `HTTP ${res.status}`)
   }
@@ -269,7 +280,7 @@ const selfCreatedDedupeKeys = new Set<string>()
 function registerSelfCreatedDedupeKey(): string {
   const key = createClientUuid()
   selfCreatedDedupeKeys.add(key)
-  window.setTimeout(() => selfCreatedDedupeKeys.delete(key), 10_000)
+  window.setTimeout(() => selfCreatedDedupeKeys.delete(key), 60_000)
   return key
 }
 
@@ -284,7 +295,7 @@ export function consumeSelfCreatedNotification(dedupeKey: string | undefined | n
  * Create a notification. Used when e.g. folder/project is created so it appears in the notification panel.
  */
 export async function createNotification(payload: CreateNotificationPayload): Promise<{ id: string }> {
-  const res = await apiFetch(`${BASE_URL}/v1/notifications`, {
+  const res = await notificationFetch(`${BASE_URL}/v1/notifications`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
@@ -300,6 +311,7 @@ export async function createNotification(payload: CreateNotificationPayload): Pr
     }),
   })
   if (!res.ok) {
+    if (res.status === 401) throw new Error('Notifications are unavailable.')
     const text = await res.text()
     throw new Error(text || `HTTP ${res.status}`)
   }

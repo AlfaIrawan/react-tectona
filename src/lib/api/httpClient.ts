@@ -86,6 +86,7 @@ export async function apiFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
   timeoutMs: number = DEFAULT_API_FETCH_TIMEOUT_MS,
+  options?: { unauthorized?: 'return-response' },
 ): Promise<Response> {
   let session = await ensureFreshSession()
   if (session?.token || session?.cookieSession) {
@@ -127,6 +128,8 @@ export async function apiFetch(
   }
 
   let response = await doFetch(session?.token)
+
+  if (options?.unauthorized === 'return-response' && isUnauthenticated(response)) return response
 
   if (isUnauthenticated(response) && (session?.refreshToken || session?.cookieSession)) {
     session = await ensureFreshSession({ force: true })

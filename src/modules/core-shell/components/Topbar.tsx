@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { User, LogOut, Settings, Bell, Circle, Command, Palette, ListTodo, Mail, MessageSquare, MoreHorizontal } from 'lucide-react'
 import { Input } from '@/components/ui/input'
@@ -15,10 +15,10 @@ import { topbarAccountDisplayName } from '@/lib/userDisplayName'
 import { buildLoginPathAfterSignOut } from '@/auth/loginRedirect'
 import type { Session } from '@/auth/authService'
 import { PresenceDot } from '@/lib/chat/presenceUi'
-import { onSessionActive } from '@/auth/sessionEvents'
+import { onSessionActive, onSessionCleared } from '@/auth/sessionEvents'
 import { useMyPresenceStore } from '@/stores/my-presence-store'
-import { fetchUnreadCount, TECTONA_APP_ID } from '@/lib/api/notificationApi'
-import { NOTIFICATIONS_UPDATED_EVENT } from '@/lib/chat/chatRealtimeEvents'
+import { TECTONA_APP_ID } from '@/lib/api/notificationApi'
+import { useNotificationPolling } from '@/lib/notifications/useNotificationPolling'
 import { AppLauncher } from './AppLauncher'
 import { NotificationPanel } from './NotificationPanel'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -67,13 +67,16 @@ export function Topbar({ sidebarCollapsed, onToggleThemeSettings, onToggleTodoPa
   const [notificationOpen, setNotificationOpen] = useState(false)
   const [session, setSession] = useState<Session | null>(null)
   const [profilePhotoUrl, setProfilePhotoUrl] = useState<string | null>(null)
-  const [notificationUnreadCount, setNotificationUnreadCount] = useState(0)
+  const { unreadCount: notificationUnreadCount, setUnreadCount: setNotificationUnreadCount } =
+    useNotificationPolling(session?.user.id, session?.sessionId)
   const myPresence = useMyPresenceStore((s) => s.status)
 
   // Load session on mount + after login
   useEffect(() => {
     setSession(getSession())
-    return onSessionActive(() => setSession(getSession()))
+    const stopActive = onSessionActive(() => setSession(getSession()))
+    const stopCleared = onSessionCleared(() => setSession(null))
+    return () => { stopActive(); stopCleared() }
   }, [])
 
   useEffect(() => {
@@ -98,40 +101,6 @@ export function Topbar({ sidebarCollapsed, onToggleThemeSettings, onToggleTodoPa
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [session?.user.id, session?.token])
-
-  // Load notification unread count when session is available (for badge)
-  const refreshNotificationUnreadCount = useCallback(async () => {
-    const current = getSession()
-    if (!current?.user?.id) return
-    try {
-      const res = await fetchUnreadCount({ app_id: TECTONA_APP_ID, user_id: current.user.id })
-      if (getSession()?.user.id === current.user.id) setNotificationUnreadCount(res.unread_count)
-    } catch {
-      // ignore
-    }
-  }, [])
-
-  useEffect(() => {
-    void refreshNotificationUnreadCount()
-    return onSessionActive(() => void refreshNotificationUnreadCount())
-  }, [session, refreshNotificationUnreadCount])
-
-  useEffect(() => {
-    const onUpdated = () => void refreshNotificationUnreadCount()
-    const refreshIfVisible = () => {
-      if (document.visibilityState === 'visible') onUpdated()
-    }
-    window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated)
-    document.addEventListener('visibilitychange', refreshIfVisible)
-    window.addEventListener('focus', refreshIfVisible)
-    const intervalId = window.setInterval(refreshIfVisible, 30_000)
-    return () => {
-      window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated)
-      document.removeEventListener('visibilitychange', refreshIfVisible)
-      window.removeEventListener('focus', refreshIfVisible)
-      window.clearInterval(intervalId)
-    }
-  }, [refreshNotificationUnreadCount])
 
   const topbarEnvironment = resolveTopbarEnvironment(window.location.hostname)
   const userName = topbarAccountDisplayName(session?.user.name || session?.user.email || 'User')

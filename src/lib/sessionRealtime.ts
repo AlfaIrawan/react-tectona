@@ -183,7 +183,7 @@ const controller = new IdentitySessionRealtimeController()
 
 /** Start identity-lite session WebSocket while the user is signed in. */
 export function initIdentitySessionRealtime(): () => void {
-  if (typeof window === 'undefined') return () => undefined
+  if (typeof window === 'undefined' || import.meta.env.VITE_IDENTITY_SESSION_WS_ENABLED === 'false') return () => undefined
 
   const onOnline = () => controller.connect()
   const onVisibilityOrFocus = () => {
