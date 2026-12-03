@@ -1,5 +1,6 @@
 import { getSession } from '@/auth/authService'
-import { onSessionActive } from '@/auth/sessionEvents'
+import { onSessionActive, onSessionCleared } from '@/auth/sessionEvents'
+import { isExplicitRealtimeUnauthorized, realtimeRetryDelay, REALTIME_STABLE_CONNECTION_MS } from '@/lib/realtimeRetryPolicy'
 import { createWorkEventsWebSocketUrl } from '@/lib/api/workApi'
 import { pullWorkItemsDelta } from './workOfflineClient'
 
@@ -102,6 +103,8 @@ class WorkItemsRealtimeController {
   private socketGeneration = 0
   private reconnectTimer: number | null = null
   private reconnectAttempt = 0
+  private sessionKey: string | null = null
+  private authBlocked = false
   private stopSessionActive: (() => void) | undefined
   private connected = false
   private cleanup: (() => void) | null = null
@@ -122,11 +125,12 @@ class WorkItemsRealtimeController {
   }
 
   private scheduleReconnect(): void {
-    if (this.disposed) return
-    const delay = Math.min(30_000, 1000 * 2 ** this.reconnectAttempt)
-    this.reconnectAttempt += 1
-    this.clearReconnect()
-    this.reconnectTimer = window.setTimeout(() => this.connect(), delay)
+    if (this.disposed || this.authBlocked || this.reconnectTimer !== null || !navigator.onLine) return
+    const delay = realtimeRetryDelay(this.reconnectAttempt++)
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null
+      this.connect()
+    }, delay)
   }
 
   setWorkspaceScope(scope: string | null): void {
@@ -134,31 +138,45 @@ class WorkItemsRealtimeController {
     if (this.workspaceScope === normalized) return
     this.workspaceScope = normalized
     if (this.disposed) return
-    this.reconnectAttempt = 0
+    this.resetSocket()
     this.connect()
+  }
+
+  private resetSocket(): void {
+    this.socketGeneration += 1
+    this.clearReconnect()
+    closeWebSocketQuietly(this.socket)
+    this.socket = null
+    this.setConnected(false)
   }
 
   private connect(): void {
     if (this.disposed || !navigator.onLine) return
 
-    if (this.socket) {
-      closeWebSocketQuietly(this.socket)
-      this.socket = null
-    }
-    this.setConnected(false)
-
     const session = getSession()
+    if (!session) return
+    const key = JSON.stringify([session.user.id, session.sessionId])
+    if (key !== this.sessionKey) {
+      this.resetSocket()
+      this.sessionKey = key
+      this.authBlocked = false
+      this.reconnectAttempt = 0
+    }
+    if (this.authBlocked || this.socket || this.reconnectTimer !== null) return
+
     const url = createWorkEventsWebSocketUrl({
       token: session?.token,
       workspace: this.workspaceScope ?? undefined,
     })
     const generation = ++this.socketGeneration
-    const ws = new WebSocket(url)
+    let ws: WebSocket
+    try { ws = new WebSocket(url) } catch { this.scheduleReconnect(); return }
     this.socket = ws
+    let openedAt: number | null = null
 
     ws.onopen = () => {
       if (this.disposed || generation !== this.socketGeneration || this.socket !== ws) return
-      this.reconnectAttempt = 0
+      openedAt = Date.now()
       this.setConnected(true)
     }
 
@@ -176,17 +194,18 @@ class WorkItemsRealtimeController {
       }
     }
 
-    ws.onclose = () => {
-      if (this.socket === ws) this.socket = null
+    ws.onclose = (event) => {
+      if (this.disposed || generation !== this.socketGeneration || this.socket !== ws) return
+      this.socket = null
       this.setConnected(false)
-      if (this.disposed || generation !== this.socketGeneration) return
+      if (isExplicitRealtimeUnauthorized(event.code, event.reason)) {
+        this.authBlocked = true
+        return
+      }
+      if (openedAt !== null && Date.now() - openedAt >= REALTIME_STABLE_CONNECTION_MS) this.reconnectAttempt = 0
       this.scheduleReconnect()
     }
 
-    ws.onerror = () => {
-      if (this.disposed || generation !== this.socketGeneration || this.socket !== ws) return
-      closeWebSocketQuietly(ws)
-    }
   }
 
   ensureStarted(): void {
@@ -196,30 +215,23 @@ class WorkItemsRealtimeController {
     this.disposed = false
     this.reconnectAttempt = 0
 
-    const onOnline = () => {
-      this.reconnectAttempt = 0
-      this.connect()
-    }
+    const onOnline = () => this.connect()
 
-    const onOffline = () => {
-      this.clearReconnect()
-      closeWebSocketQuietly(this.socket)
-      this.socket = null
-      this.setConnected(false)
-    }
+    const onOffline = () => this.resetSocket()
 
     const onVisibilityOrFocus = () => {
       if (document.visibilityState !== 'visible') return
       if (this.socket?.readyState === WebSocket.OPEN) return
       pullOnFocusIfStale(this.workspaceScope ?? undefined)
-      if (!this.socket || this.socket.readyState === WebSocket.CLOSED) {
-        this.reconnectAttempt = 0
-        this.connect()
-      }
+      this.connect()
     }
 
     this.connect()
     this.stopSessionActive = onSessionActive(() => this.connect())
+    const stopSessionCleared = onSessionCleared(() => {
+      this.resetSocket()
+      this.sessionKey = null
+    })
     window.addEventListener('online', onOnline)
     window.addEventListener('offline', onOffline)
     document.addEventListener('visibilitychange', onVisibilityOrFocus)
@@ -229,6 +241,7 @@ class WorkItemsRealtimeController {
       this.disposed = true
       this.socketGeneration += 1
       this.stopSessionActive?.()
+      stopSessionCleared()
       this.clearReconnect()
       if (pullTimer !== null) {
         window.clearTimeout(pullTimer)

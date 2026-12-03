@@ -1,3 +1,4 @@
+import { isExplicitRealtimeUnauthorized, realtimeRetryDelay, REALTIME_STABLE_CONNECTION_MS } from '@/lib/realtimeRetryPolicy'
 import { useEffect, useRef } from 'react'
 
 import { getSession } from '@/auth/authService'
@@ -16,7 +17,7 @@ import { isAllWorkspacesSelection, readStoredTenantSelection } from '@/lib/tenan
 import { useChatPanelStore } from '@/stores/chat-panel-store'
 import { useChatNotificationTargetStore } from '@/stores/chat-notification-target-store'
 import { useVoiceRecordRequestStore } from '@/stores/voice-record-request-store'
-import { onSessionActive } from '@/auth/sessionEvents'
+import { onSessionActive, onSessionCleared } from '@/auth/sessionEvents'
 import {
   emitChatChannelReceipt,
   emitChatMessageReceived,
@@ -124,6 +125,8 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
     let reconnectTimer: number | null = null
     let inboxPollTimer: number | null = null
     let reconnectAttempt = 0
+    let sessionKey: string | null = null
+    let authBlocked = false
     let inboxPollInFlight = false
 
     const clearReconnect = () => {
@@ -279,9 +282,10 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
     }
 
     const attachSocketHandlers = (ws: WebSocket, workspaceId: string, generation: number) => {
+      let openedAt: number | null = null
       ws.onopen = () => {
         if (disposed || generation !== socketGeneration || sockets.get(workspaceId) !== ws) return
-        reconnectAttempt = 0
+        openedAt = Date.now()
       }
 
       ws.onmessage = (event) => {
@@ -358,43 +362,52 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
         }
       }
 
-      ws.onclose = () => {
-        if (sockets.get(workspaceId) === ws) sockets.delete(workspaceId)
-        if (disposed || generation !== socketGeneration) return
+      ws.onclose = (event) => {
+        if (disposed || generation !== socketGeneration || sockets.get(workspaceId) !== ws) return
+        sockets.delete(workspaceId)
+        if (isExplicitRealtimeUnauthorized(event.code, event.reason)) {
+          authBlocked = true
+          return
+        }
         if (sockets.size > 0) return
+        if (openedAt !== null && Date.now() - openedAt >= REALTIME_STABLE_CONNECTION_MS) reconnectAttempt = 0
         scheduleReconnect()
       }
 
-      ws.onerror = () => {
-        if (disposed || generation !== socketGeneration || sockets.get(workspaceId) !== ws) return
-        closeWebSocketQuietly(ws)
-      }
     }
 
     const scheduleReconnect = () => {
-      if (disposed) return
-      const delay = Math.min(30_000, 1000 * 2 ** reconnectAttempt)
-      reconnectAttempt += 1
-      clearReconnect()
-      reconnectTimer = window.setTimeout(connect, delay)
+      if (disposed || authBlocked || reconnectTimer !== null || !navigator.onLine) return
+      const delay = realtimeRetryDelay(reconnectAttempt++)
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null
+        connect()
+      }, delay)
     }
 
     const connect = () => {
-      if (disposed) return
+      if (disposed || !navigator.onLine) return
       const session = getSession()
-      if (!session) {
-        scheduleReconnect()
-        return
+      if (!session) return
+      const key = JSON.stringify([session.user.id, session.sessionId])
+      if (key !== sessionKey) {
+        socketGeneration += 1
+        closeAllSockets()
+        clearReconnect()
+        sessionKey = key
+        authBlocked = false
+        reconnectAttempt = 0
       }
+      if (authBlocked || sockets.size || reconnectTimer !== null) return
 
-      closeAllSockets()
       const generation = ++socketGeneration
       const workspaceId = TECTONA_CHAT_WORKSPACE_ID
       const url = createCollaborationPresenceWebSocketUrl({
         workspaceId,
         token: session.token,
       })
-      const ws = new WebSocket(url)
+      let ws: WebSocket
+      try { ws = new WebSocket(url) } catch { scheduleReconnect(); return }
       sockets.set(workspaceId, ws)
       attachSocketHandlers(ws, workspaceId, generation)
     }
@@ -405,21 +418,32 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
 
     connect()
     const stopSessionActive = onSessionActive(connect)
+    const stopSessionCleared = onSessionCleared(() => {
+      sessionKey = null
+      socketGeneration += 1
+      clearReconnect()
+      closeAllSockets()
+    })
+    const onOnline = () => {
+      connect()
+      onVisibilityOrFocus()
+    }
     void pollInboxForNewMessages()
     inboxPollTimer = window.setInterval(() => void pollInboxForNewMessages(), INBOX_POLL_MS)
     document.addEventListener('visibilitychange', onVisibilityOrFocus)
     window.addEventListener('focus', onVisibilityOrFocus)
-    window.addEventListener('online', onVisibilityOrFocus)
+    window.addEventListener('online', onOnline)
 
     return () => {
       disposed = true
       socketGeneration += 1
       stopSessionActive?.()
+      stopSessionCleared()
       clearReconnect()
       clearInboxPoll()
       document.removeEventListener('visibilitychange', onVisibilityOrFocus)
       window.removeEventListener('focus', onVisibilityOrFocus)
-      window.removeEventListener('online', onVisibilityOrFocus)
+      window.removeEventListener('online', onOnline)
       closeAllSockets()
     }
   }, [])
