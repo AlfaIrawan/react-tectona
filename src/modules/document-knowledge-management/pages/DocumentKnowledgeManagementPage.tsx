@@ -125,6 +125,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   PanelLeft,
   PencilLine,
   Pin,
@@ -264,6 +265,7 @@ import {
 } from '@/lib/api/workspaceAccessControlApi'
 import { listWorkItems, type WorkItemApiModel } from '@/lib/api/workApi'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -3703,6 +3705,59 @@ function Bar3DShape(props: {
   )
 }
 
+function MobileDkmControls({ mobile, label, align = 'end', children }: {
+  mobile: boolean
+  label: string
+  align?: 'start' | 'end'
+  children: ReactNode
+}) {
+  if (!mobile) return <>{children}</>
+  return <details className="relative z-20">
+    <summary aria-label={label} className="flex min-h-[44px] min-w-[44px] cursor-pointer list-none items-center justify-center rounded-xl border border-border bg-background">
+      <MoreHorizontal className="size-5" aria-hidden="true" />
+    </summary>
+    <div className={cn('absolute top-full mt-1 w-max max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background shadow-lg',
+      align === 'start' ? 'left-0' : 'right-0')}>{children}</div>
+  </details>
+}
+
+function MobileDkmNavigation({ panel, items, onSelect, onClose }: {
+  panel: DocPanelId
+  items: readonly DocPanelNavItem[]
+  onSelect: (panel: DocPanelId) => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = ref.current
+    dialog?.showModal()
+    return () => { if (dialog?.open) dialog.close() }
+  }, [])
+  return <dialog ref={ref} aria-labelledby="dkm-mobile-nav-title"
+    className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-[min(21rem,100vw)] max-w-full overflow-y-auto border-l border-border bg-background p-4 text-foreground shadow-xl backdrop:bg-black/40"
+    onCancel={event => { event.preventDefault(); onClose() }}
+    onClick={event => {
+      if (event.target !== event.currentTarget) return
+      const rect = event.currentTarget.getBoundingClientRect()
+      if (event.clientX < rect.left || event.clientX > rect.right) onClose()
+    }}>
+    <div className="mb-3 flex items-center justify-between gap-2">
+      <h2 id="dkm-mobile-nav-title" className="text-base font-semibold">Document navigation</h2>
+      <Button type="button" variant="ghost" size="icon" className="min-h-[44px] min-w-[44px]" onClick={onClose} aria-label="Close navigation"><X className="size-4" /></Button>
+    </div>
+    <nav className="space-y-1" aria-label="Document workspace navigation">
+      {items.map(({ id, label, icon: Icon }) => (
+        <button key={id} type="button" onClick={() => onSelect(id)} aria-current={panel === id ? 'page' : undefined}
+          className={cn('flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm',
+            panel === id ? 'bg-accent font-semibold text-accent-foreground' : 'hover:bg-muted')}>
+          <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 break-words">{label}</span>
+        </button>
+      ))}
+    </nav>
+  </dialog>
+}
+
 function DocPanelSection({
   id,
   title,
@@ -3730,6 +3785,7 @@ function DocPanelSection({
   style?: React.CSSProperties
   contentOverflow?: 'hidden' | 'visible'
 }) {
+  const dkmMobile = useMobileLayout()
   if (variant === 'glass') {
     return (
       <section
@@ -3744,22 +3800,24 @@ function DocPanelSection({
         <div className="flex h-full min-h-0 w-full flex-col">
           <div
             className={cn(
-              'flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4 lg:p-5',
+              'flex min-h-0 min-w-0 flex-1 flex-col gap-3',
+              dkmMobile ? 'p-3' : 'p-4 lg:p-5',
               contentOverflow === 'visible' ? 'overflow-visible' : 'overflow-hidden',
             )}
           >
             <div className="shrink-0">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+              <div className={cn('flex min-w-0 flex-col gap-2', !dkmMobile && 'gap-3 lg:flex-row lg:items-end lg:justify-between')}>
                 <div>
                   <div className="flex items-center gap-2">
                     {headerIcon ? <span className="shrink-0 text-foreground" aria-hidden>{headerIcon}</span> : null}
                     <h2 className="text-lg font-semibold text-foreground">{title}</h2>
                     {headerBadge}
                   </div>
-                  <p className="mt-0.5 max-w-2xl text-[11px] text-muted-foreground">{description}</p>
+                  <p className={cn('mt-0.5 max-w-2xl text-[11px] text-muted-foreground', dkmMobile && id === 'repository' && 'sr-only')}>{description}</p>
                 </div>
                 {right ? (
-                  <div className="flex items-center gap-3 overflow-x-auto whitespace-nowrap text-xs text-muted-foreground scrollbar-hide">
+                  <div className={cn('flex min-w-0 max-w-full items-center gap-3 text-xs text-muted-foreground',
+                    dkmMobile ? 'flex-wrap' : 'overflow-x-auto whitespace-nowrap scrollbar-hide')}>
                     {right}
                   </div>
                 ) : null}
@@ -3844,6 +3902,8 @@ async function createMasterTemplateWithStatusFallback(
 }
 
 export function DocumentKnowledgeManagementPage() {
+  const dkmMobile = useMobileLayout()
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const { addToast } = useToast()
   const tenant = useTenantContextOptional()
   const { options: userWorkspaceOptions } = useUserWorkspaceOptions()
@@ -15402,16 +15462,20 @@ export function DocumentKnowledgeManagementPage() {
   }, [activePanel, versionLineageSelectedId, repositoryItems, loadVersionLineageTimeline])
 
   return (
-    <div className="min-h-0 space-y-6 pb-0 text-slate-900">
-      <div className={cn('space-y-6', workspaceDockedContentInsetClass(navDocked && showEnterpriseNavPanel, showEnterpriseNavPanel && isWorkspaceCollapsed, enterpriseNavLayoutVariant))}>
-      <Breadcrumb items={[{ label: 'Document & Knowledge Management' }]} />
+    <div className={cn('min-h-0 min-w-0 pb-0 text-slate-900', dkmMobile
+      ? 'space-y-3 [&_button:not([role=switch])]:min-h-[44px] [&_button:not([role=switch])]:min-w-[44px]'
+      : 'space-y-6')}>
+      <div className={cn(dkmMobile ? 'space-y-3' : 'space-y-6', workspaceDockedContentInsetClass(!dkmMobile && navDocked && showEnterpriseNavPanel, showEnterpriseNavPanel && isWorkspaceCollapsed, enterpriseNavLayoutVariant))}>
+      {!dkmMobile && <Breadcrumb items={[{ label: 'Document & Knowledge Management' }]} />}
 
       <PageHeader
+        className={dkmMobile ? 'items-center gap-2' : undefined}
         title="Document & Knowledge Management"
-        description="Organize documents, templates, knowledge assets, and reusable content linked to projects and work execution"
+        description={dkmMobile ? undefined : 'Organize documents, templates, knowledge assets, and reusable content linked to projects and work execution'}
         right={(
+          <MobileDkmControls mobile={dkmMobile} label="Document workspace controls">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2 rounded-xl border border-border/60 bg-muted/30 p-1.5 shadow-sm flex-nowrap shrink-0">
+            <div className={cn('flex items-center gap-2 rounded-xl border border-border/60 p-1.5 shadow-sm flex-nowrap shrink-0', dkmMobile ? 'bg-background' : 'bg-muted/30')}>
               {isPersonalWorkspace ? (
                 <button
                   type="button"
@@ -15489,19 +15553,23 @@ export function DocumentKnowledgeManagementPage() {
               </button>
             </div>
           </div>
+          </MobileDkmControls>
         )}
       />
 
       {showKpiCards ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-6">
+        <div role={dkmMobile ? 'region' : undefined} aria-label={dkmMobile ? 'Knowledge KPI cards' : undefined}
+          className={cn('min-w-0', dkmMobile
+            ? 'flex w-full max-w-full snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-1'
+            : 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-6')}>
           {docKpiCards.map((item) => (
             <button
               key={item.id}
               type="button"
-              className="group text-left"
+              className={cn('group text-left', dkmMobile && 'w-[calc(50%_-_6px)] min-w-[160px] shrink-0 snap-start')}
               onClick={() => setActivePanel('overview')}
             >
-              <Card className={kpiCardChromeDoc(item.id)}>
+              <Card className={cn(kpiCardChromeDoc(item.id), dkmMobile && 'p-3')}>
                 <div className="pointer-events-none absolute -right-3 -bottom-4 opacity-[0.08] transition-all duration-500 group-hover:scale-110 group-hover:opacity-[0.12]">
                   <div className="flex h-16 w-16 items-center justify-center rounded-full bg-white/60 text-slate-700/80 ring-1 ring-white/50 backdrop-blur-sm">
                     <item.icon className="h-7 w-7" />
@@ -15510,7 +15578,7 @@ export function DocumentKnowledgeManagementPage() {
                 <div className="text-xs text-slate-500">{item.label}</div>
                 <div className="mt-1 flex items-center gap-3">
                   <div className="shrink-0 text-2xl font-bold leading-none text-slate-950">{item.value}</div>
-                  <div className="h-10 min-w-0 flex-1">
+                  <div className={cn('min-w-0 flex-1', dkmMobile ? 'h-7' : 'h-10')}>
                     <KpiSparklineDoc data={item.trendSeries} color={item.trendColor} />
                   </div>
                 </div>
@@ -15532,12 +15600,24 @@ export function DocumentKnowledgeManagementPage() {
 
       <div
         className={cn(
-          showEnterpriseNavPanel
-            ? workspaceOuterGridClass(sidebarFixed, isWorkspaceCollapsed, enterpriseNavLayoutVariant)
-            : 'relative'
+          dkmMobile ? 'flex min-w-0 flex-col gap-2'
+            : showEnterpriseNavPanel ? workspaceOuterGridClass(sidebarFixed, isWorkspaceCollapsed, enterpriseNavLayoutVariant) : 'relative'
         )}
       >
-        {showEnterpriseNavPanel ? (
+        {showEnterpriseNavPanel && dkmMobile && (
+          <button type="button" aria-haspopup="dialog" aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen(true)}
+            className="liquid-glass-enterprise-panel flex min-h-[44px] min-w-0 items-center gap-2 rounded-xl border border-border/60 px-3 text-left text-sm">
+            <PanelLeft className="size-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{docPanelItems.find(item => item.id === activePanel)?.label ?? 'Document navigation'}</span>
+            <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
+          </button>
+        )}
+        {showEnterpriseNavPanel && dkmMobile && mobileNavOpen && (
+          <MobileDkmNavigation items={docPanelItems} panel={activePanel}
+            onClose={() => setMobileNavOpen(false)} onSelect={next => { setActivePanel(next); setMobileNavOpen(false) }} />
+        )}
+        {showEnterpriseNavPanel && !dkmMobile ? (
         <aside className={cn(workspaceAsideClass(navDocked, isWorkspaceCollapsed, enterpriseNavLayoutVariant), sidebarFixed && 'self-stretch')}>
           <div
             ref={navPanelRef}
@@ -15698,16 +15778,16 @@ export function DocumentKnowledgeManagementPage() {
         <main
           className={cn(
             'flex min-h-0 min-w-0 w-full flex-col self-stretch',
-            showEnterpriseNavPanel
-              ? workspaceMainColumnClass(navDocked, isWorkspaceCollapsed, enterpriseNavLayoutVariant)
-              : 'space-y-4'
+            dkmMobile ? 'space-y-2'
+              : showEnterpriseNavPanel ? workspaceMainColumnClass(navDocked, isWorkspaceCollapsed, enterpriseNavLayoutVariant) : 'space-y-4'
           )}
         >
           {!isOverviewSectionActive && showFiltersPanel ? (
             <div
               ref={docMainFiltersRef}
               className={cn(
-                'liquid-glass-enterprise-panel mb-0 w-full min-w-0 shrink-0 overflow-visible rounded-2xl p-4 space-y-3',
+                'liquid-glass-enterprise-panel mb-0 w-full min-w-0 shrink-0 overflow-visible rounded-2xl',
+                dkmMobile ? 'space-y-2 p-3' : 'space-y-3 p-4',
                 'border border-white/40 dark:border-white/10',
                 'ring-1 ring-black/[0.04] dark:ring-white/[0.06]',
                 'shadow-[0_16px_44px_rgba(15,23,42,0.10)] dark:shadow-[0_18px_52px_rgba(0,0,0,0.35)]',
@@ -15730,7 +15810,7 @@ export function DocumentKnowledgeManagementPage() {
                           ? 'Search meeting, decision, follow-up, project, or reference...'
                           : 'Search document, template, project, task, owner, or keyword'
                   }
-                  className="pl-9 h-10 w-full"
+                  className={cn('pl-9 h-10 w-full', dkmMobile && 'min-h-[44px]')}
                 />
               </div>
 
@@ -15743,7 +15823,7 @@ export function DocumentKnowledgeManagementPage() {
                 <div
                   className={cn(
                     activePanel === 'repository'
-                      ? 'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:gap-3'
+                      ? (dkmMobile ? 'flex w-full min-w-0 flex-col gap-2' : 'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:gap-3')
                       : cn(
                           'flex items-center gap-2 sm:gap-3',
                           activePanel === 'artifacts' || activePanel === 'meetings'
@@ -15821,7 +15901,8 @@ export function DocumentKnowledgeManagementPage() {
                       </>
                       ) : null}
                       </div>
-                      <div className="flex h-10 shrink-0 items-center justify-end gap-2">
+                      <div className={cn('flex min-w-0 shrink-0 items-center gap-2',
+                        dkmMobile ? 'flex-wrap [&>div]:h-auto' : 'h-10 justify-end')}>
                         {showOneDriveLibrary && !repositorySplitActive ? (
                           <div
                             className="flex h-10 items-center gap-0.5 rounded-lg border border-border bg-background/80 p-0.5 shadow-sm"
@@ -16145,7 +16226,7 @@ export function DocumentKnowledgeManagementPage() {
             <DocPanelSection
               id="overview"
               sectionRef={overviewMainPanelRef}
-              style={workspaceMainPanelViewportHeightStyle(docMainPanelViewportHeightPx)}
+              style={dkmMobile ? undefined : workspaceMainPanelViewportHeightStyle(docMainPanelViewportHeightPx)}
               title="Knowledge intelligence dashboard"
               description="Chart-driven control tower for content health, distribution, lifecycle, and linkage signals."
               highlight
@@ -17113,14 +17194,17 @@ export function DocumentKnowledgeManagementPage() {
               contentOverflow="visible"
               sectionRef={repositoryPanelRef}
               headerIcon={<FileStack className="h-5 w-5" />}
-              style={resolveWorkspacePanelHeightStyle(
+              style={dkmMobile ? undefined : resolveWorkspacePanelHeightStyle(
                 docMainPanelViewportHeightPx,
                 repositoryPanelAlignedHeightPx,
                 navDocked ? repositoryPanelDockedHeightPx : repositoryPanelMaxHeightPx,
                 navDocked,
               )}
               right={
-                <div className="flex items-center justify-end gap-3 overflow-x-auto py-1 whitespace-nowrap text-xs text-muted-foreground scrollbar-hide">
+                <div className={cn('flex min-w-0 items-center gap-2 py-1 text-xs text-muted-foreground',
+                  dkmMobile ? 'flex-wrap' : 'justify-end gap-3 overflow-x-auto whitespace-nowrap scrollbar-hide')}>
+                  <MobileDkmControls mobile={dkmMobile} label="Repository view and selection options" align="start">
+                  <div className={dkmMobile ? 'flex flex-wrap items-center gap-3 p-2' : 'contents'}>
                   <EnterpriseGroupByControl
                     options={repositoryLibrary === 'onedrive' ? ONEDRIVE_TABLE_GROUP_BY_OPTIONS : REPOSITORY_TABLE_GROUP_BY_OPTIONS}
                     value={
@@ -17154,21 +17238,24 @@ export function DocumentKnowledgeManagementPage() {
                     limitReachedMessage={`Maximum ${REPOSITORY_TABLE_MAX_VISIBLE_COLUMNS} columns shown at once — hide one below to show another.`}
                   />
                   )}
+                  </div>
+                  </MobileDkmControls>
                   {repositoryLoading && repositoryLibrary !== 'onedrive' ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   {onedriveListingLoading && repositoryLibrary === 'onedrive' ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   {repositorySplitActive ? null : (
-                  <p className="text-xs text-muted-foreground">
+                  <p className={cn('text-xs text-muted-foreground', dkmMobile && 'sr-only')}>
                     Showing <span className="font-semibold text-foreground">{repositoryToolbarStart}</span>-<span className="font-semibold text-foreground">{repositoryToolbarEnd}</span> of <span className="font-semibold text-foreground">{repositoryToolbarTotal}</span>
                   </p>
                   )}
-                  <span className="text-xs text-muted-foreground">Rows:</span>
+                  <span className={cn('text-xs text-muted-foreground', dkmMobile && 'sr-only')}>Rows:</span>
                   <Select
+                    aria-label="Rows per page"
                     value={String(repositoryPageSize)}
                     onChange={(e) => {
                       setRepositoryPageSize(parseInt(e.target.value, 10))
                       setRepositoryPage(1)
                     }}
-                    className="h-10 w-[84px] text-sm"
+                    className={cn('text-sm', dkmMobile ? 'min-h-[44px] w-[64px]' : 'h-10 w-[84px]')}
                   >
                     <option value="5">5</option>
                     <option value="10">10</option>
@@ -17176,7 +17263,7 @@ export function DocumentKnowledgeManagementPage() {
                     <option value="25">25</option>
                   </Select>
                   {repositorySplitActive ? null : (
-                  <div className="flex h-10 items-stretch gap-0.5 rounded-lg border border-border bg-background/80 p-0.5 shadow-sm">
+                  <div className={cn('flex shrink-0 items-stretch gap-0.5 rounded-lg border border-border bg-background/80 p-0.5 shadow-sm', !dkmMobile && 'h-10')}>
                     <button
                       type="button"
                       className="flex items-center justify-center rounded-md px-2 text-sm text-muted-foreground hover:bg-muted/40 hover:text-foreground disabled:opacity-50"
@@ -17208,7 +17295,7 @@ export function DocumentKnowledgeManagementPage() {
               <div
                 className={cn(
                   repositorySplitActive
-                    ? 'grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 lg:grid-cols-2'
+                    ? (dkmMobile ? 'flex min-w-0 flex-col gap-2' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 lg:grid-cols-2')
                     : 'contents',
                 )}
               >
@@ -17274,7 +17361,7 @@ export function DocumentKnowledgeManagementPage() {
                   repositoryViewMode === 'split'
                     && !repositorySplitActive
                     && cn(
-                      'grid grid-cols-[220px_minmax(0,1fr)]',
+                      dkmMobile ? 'grid grid-cols-[minmax(0,1fr)] [&>*]:!col-span-1 [&>*]:!col-start-1 [&>*]:!row-start-auto' : 'grid grid-cols-[220px_minmax(0,1fr)]',
                       repositorySplitSelectionBar
                         ? 'grid-rows-[auto_auto_minmax(0,1fr)]'
                         : 'grid-rows-[auto_minmax(0,1fr)]',
@@ -17934,7 +18021,8 @@ export function DocumentKnowledgeManagementPage() {
                     <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                   </div>
                 ) : (
-                  <div className="flex h-full min-h-[360px] w-full flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border/50 px-4 py-10 text-center md:min-h-[420px]">
+                  <div className={cn('flex h-full w-full flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border/50 px-4 text-center',
+                    dkmMobile ? 'min-h-36 py-5' : 'min-h-[360px] py-10 md:min-h-[420px]')}>
                     <Upload className="mb-3 h-8 w-8 text-muted-foreground/60" strokeWidth={1.75} />
                     <p className="text-sm font-medium text-muted-foreground">Drag and drop files or folders anywhere in this panel to upload</p>
                     <p className="mt-1 text-xs text-muted-foreground/80">Dropped folders keep their name and contents · Or drop onto a folder · Or use Upload document repository above</p>
@@ -17956,7 +18044,7 @@ export function DocumentKnowledgeManagementPage() {
               contentOverflow="visible"
               sectionRef={versioningPanelRef}
               headerIcon={<GitBranch className="h-5 w-5" />}
-              style={resolveWorkspacePanelHeightStyle(
+              style={dkmMobile ? undefined : resolveWorkspacePanelHeightStyle(
                 docMainPanelViewportHeightPx,
                 repositoryPanelAlignedHeightPx,
                 navDocked ? repositoryPanelDockedHeightPx : repositoryPanelMaxHeightPx,
@@ -18175,7 +18263,7 @@ export function DocumentKnowledgeManagementPage() {
                 'liquid-glass-enterprise-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/40',
                 'shadow-[0_14px_40px_rgba(15,23,42,0.06)] dark:shadow-[0_18px_50px_rgba(0,0,0,0.35)]'
               )}
-              style={resolveWorkspacePanelHeightStyle(
+              style={dkmMobile ? undefined : resolveWorkspacePanelHeightStyle(
                 docMainPanelViewportHeightPx,
                 knowledgePanelAlignedHeightPx,
                 knowledgePanelMaxHeightPx,
@@ -18887,7 +18975,7 @@ export function DocumentKnowledgeManagementPage() {
               contentOverflow="visible"
               sectionRef={artifactsPanelRef}
               headerIcon={<Link2 className="h-5 w-5" />}
-              style={resolveWorkspacePanelHeightStyle(
+              style={dkmMobile ? undefined : resolveWorkspacePanelHeightStyle(
                 docMainPanelViewportHeightPx,
                 repositoryPanelAlignedHeightPx,
                 navDocked ? repositoryPanelDockedHeightPx : repositoryPanelMaxHeightPx,
@@ -18900,7 +18988,7 @@ export function DocumentKnowledgeManagementPage() {
                   Use this view to audit whether repository documents are connected to execution context — not as a dependency graph explorer.
                 </div>
 
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/40 bg-white lg:flex-row">
+                <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/40 bg-white', !dkmMobile && 'lg:flex-row')}>
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                     <div className="hidden shrink-0 grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,0.9fr)_88px] gap-3 border-b border-border/40 bg-slate-50/80 px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500 md:grid">
                       <span>Document</span>
@@ -19057,7 +19145,7 @@ export function DocumentKnowledgeManagementPage() {
               contentOverflow="visible"
               sectionRef={templatesPanelRef}
               headerIcon={<FileStack className="h-5 w-5" />}
-              style={resolveWorkspacePanelHeightStyle(
+              style={dkmMobile ? undefined : resolveWorkspacePanelHeightStyle(
                 docMainPanelViewportHeightPx,
                 repositoryPanelAlignedHeightPx,
                 navDocked ? repositoryPanelDockedHeightPx : repositoryPanelMaxHeightPx,
@@ -19561,7 +19649,7 @@ export function DocumentKnowledgeManagementPage() {
               contentOverflow="visible"
               sectionRef={meetingsPanelRef}
               headerIcon={<StickyNote className="h-5 w-5" />}
-              style={resolveWorkspacePanelHeightStyle(
+              style={dkmMobile ? undefined : resolveWorkspacePanelHeightStyle(
                 docMainPanelViewportHeightPx,
                 repositoryPanelAlignedHeightPx,
                 navDocked ? repositoryPanelDockedHeightPx : repositoryPanelMaxHeightPx,
@@ -19576,7 +19664,8 @@ export function DocumentKnowledgeManagementPage() {
                   <span className="font-semibold">Voice record</span> to capture from speech.
                 </div>
 
-                <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(220px,0.95fr)_minmax(280px,1.05fr)] overflow-hidden rounded-xl border border-border/40 bg-white lg:grid-cols-[minmax(0,1.05fr)_minmax(340px,0.95fr)] lg:grid-rows-1">
+                <div className={cn('grid min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border/40 bg-white',
+                  dkmMobile ? 'grid-cols-[minmax(0,1fr)]' : 'grid-rows-[minmax(220px,0.95fr)_minmax(280px,1.05fr)] lg:grid-cols-[minmax(0,1.05fr)_minmax(340px,0.95fr)] lg:grid-rows-1')}>
                   <div className="flex min-h-0 min-w-0 flex-col overflow-hidden border-b border-border/40 lg:border-b-0 lg:border-r">
                     <div className="hidden shrink-0 grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,0.85fr)_88px] gap-3 border-b border-border/40 bg-slate-50/80 px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500 md:grid">
                       <span>Meeting</span>
@@ -19969,7 +20058,7 @@ export function DocumentKnowledgeManagementPage() {
                 wacWorkspaceId={explainerWacWorkspaceId}
                 workspaceName={explainerWorkspaceName}
                 accessibleWorkspaces={explainerAccessibleWorkspaces}
-                style={resolveWorkspacePanelHeightStyle(
+                style={dkmMobile ? undefined : resolveWorkspacePanelHeightStyle(
                   docMainPanelViewportHeightPx,
                   null,
                   null,
@@ -19987,7 +20076,7 @@ export function DocumentKnowledgeManagementPage() {
                 'liquid-glass-enterprise-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/40',
                 'shadow-[0_14px_40px_rgba(15,23,42,0.06)] dark:shadow-[0_18px_50px_rgba(0,0,0,0.35)]',
               )}
-              style={resolveWorkspacePanelHeightStyle(
+              style={dkmMobile ? undefined : resolveWorkspacePanelHeightStyle(
                 docMainPanelViewportHeightPx,
                 activityPanelAlignedHeightPx,
                 activityPanelMaxHeightPx,
