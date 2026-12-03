@@ -105,7 +105,7 @@ export function Topbar({ sidebarCollapsed, onToggleThemeSettings, onToggleTodoPa
     if (!current?.user?.id) return
     try {
       const res = await fetchUnreadCount({ app_id: TECTONA_APP_ID, user_id: current.user.id })
-      setNotificationUnreadCount(res.unread_count)
+      if (getSession()?.user.id === current.user.id) setNotificationUnreadCount(res.unread_count)
     } catch {
       // ignore
     }
@@ -118,10 +118,17 @@ export function Topbar({ sidebarCollapsed, onToggleThemeSettings, onToggleTodoPa
 
   useEffect(() => {
     const onUpdated = () => void refreshNotificationUnreadCount()
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') onUpdated()
+    }
     window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated)
-    const intervalId = window.setInterval(() => void refreshNotificationUnreadCount(), 30_000)
+    document.addEventListener('visibilitychange', refreshIfVisible)
+    window.addEventListener('focus', refreshIfVisible)
+    const intervalId = window.setInterval(refreshIfVisible, 30_000)
     return () => {
       window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated)
+      document.removeEventListener('visibilitychange', refreshIfVisible)
+      window.removeEventListener('focus', refreshIfVisible)
       window.clearInterval(intervalId)
     }
   }, [refreshNotificationUnreadCount])

@@ -151,7 +151,7 @@ const controller = new NotificationRealtimeController()
 
 /** Start notification-service WebSocket while the user is signed in. */
 export function initNotificationRealtime(): () => void {
-  if (typeof window === 'undefined') return () => undefined
+  if (typeof window === 'undefined' || import.meta.env.VITE_NOTIFICATION_WS_ENABLED === 'false') return () => undefined
 
   const onOnline = () => controller.connect()
   const onVisibilityOrFocus = () => {
