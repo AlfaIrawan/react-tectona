@@ -19,10 +19,12 @@ import { useChatNotificationTargetStore } from '@/stores/chat-notification-targe
 import { useVoiceRecordRequestStore } from '@/stores/voice-record-request-store'
 import { onSessionActive, onSessionCleared } from '@/auth/sessionEvents'
 import {
+  CHAT_INBOX_ACTIVITY_EVENT,
   emitChatChannelReceipt,
   emitChatMessageReceived,
   type ChatMessageRealtimePayload,
 } from '@/lib/chat/chatRealtimeEvents'
+import { createInboxPoller } from '@/lib/chat/inboxPoller'
 import { notifyIncomingChatMessage } from '@/lib/notifications/notifyChatMessage'
 import { ensureDesktopNotificationPermission } from '@/lib/notifications/desktopNotification'
 
@@ -46,9 +48,6 @@ function readVoiceRecordPayload(payload: unknown): VoiceRecordRequestRealtimePay
     accepted_at: 'accepted_at' in payload && typeof payload.accepted_at === 'string' ? payload.accepted_at : undefined,
   }
 }
-
-/** Poll inbox for new messages (fallback when WebSocket is down). */
-const INBOX_POLL_MS = 5_000
 
 export function collaborationRealtimeWorkspaceIds(): string[] {
   const ids: string[] = []
@@ -123,23 +122,37 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
     const sockets = new Map<string, WebSocket>()
     let socketGeneration = 0
     let reconnectTimer: number | null = null
-    let inboxPollTimer: number | null = null
     let reconnectAttempt = 0
     let sessionKey: string | null = null
     let authBlocked = false
-    let inboxPollInFlight = false
+    let inboxSessionKey: string | null = null
+    let inboxSessionGeneration = 0
+
+    const currentInboxSessionKey = () => {
+      const session = getSession()
+      return session?.user?.id ? JSON.stringify([session.user.id, session.sessionId]) : null
+    }
+
+    const resetInboxSession = (key: string | null) => {
+      inboxSessionKey = key
+      inboxSessionGeneration += 1
+      inboxSeededRef.current = false
+      lastSequenceByChannelRef.current.clear()
+      lastPreviewByChannelRef.current.clear()
+      seenMessageIdsRef.current.clear()
+    }
+
+    const syncInboxSession = () => {
+      const key = currentInboxSessionKey()
+      if (key === inboxSessionKey) return false
+      resetInboxSession(key)
+      return true
+    }
 
     const clearReconnect = () => {
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer)
         reconnectTimer = null
-      }
-    }
-
-    const clearInboxPoll = () => {
-      if (inboxPollTimer !== null) {
-        window.clearInterval(inboxPollTimer)
-        inboxPollTimer = null
       }
     }
 
@@ -154,18 +167,18 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
       return true
     }
 
-    const dispatchIncomingMessage = (payload: MessageSentPayload, notify: boolean) => {
+    const dispatchIncomingMessage = (payload: MessageSentPayload, notify: boolean): boolean => {
       const session = getSession()
-      if (!session?.user?.id) return
-      if (payload.sender_user_id === session.user.id) return
-      if (!rememberMessage(payload.message_id)) return
+      if (!session?.user?.id) return false
+      if (payload.sender_user_id === session.user.id) return false
+      if (!rememberMessage(payload.message_id)) return false
 
       lastSequenceByChannelRef.current.set(payload.channel_id, payload.sequence_no)
       emitChatMessageReceived(payload)
       if (shouldAckDeliveredOutsideThread(payload.channel_id)) {
         void markChannelDelivered(payload.channel_id, payload.sequence_no).catch(() => undefined)
       }
-      if (!notify) return
+      if (!notify) return true
 
       notifyIncomingChatMessage({
         channelId: payload.channel_id,
@@ -175,9 +188,14 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
         channelType: payload.channel_type,
         channelTitle: payload.channel_title,
       })
+      return true
     }
 
-    const ingestChannelInbox = async (ch: CollaborationChannelApi, seeding: boolean) => {
+    const ingestChannelInbox = async (
+      ch: CollaborationChannelApi,
+      seeding: boolean,
+      isCurrentInbox: () => boolean,
+    ): Promise<boolean> => {
       const latestSeq = ch.last_sequence_no ?? 0
       const preview = ch.last_message_preview ?? ''
       const prevSeq = lastSequenceByChannelRef.current.get(ch.id)
@@ -186,12 +204,12 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
 
       if (seeding || prevSeq === undefined) {
         lastSequenceByChannelRef.current.set(ch.id, latestSeq)
-        return
+        return !seeding && latestSeq > 0
       }
 
       const seqGrew = latestSeq > prevSeq
       const previewChanged = preview !== (prevPreview ?? preview)
-      if (!seqGrew && !previewChanged) return
+      if (!seqGrew && !previewChanged) return false
 
       lastSequenceByChannelRef.current.set(ch.id, Math.max(latestSeq, prevSeq))
 
@@ -230,6 +248,7 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
       }
 
       for (const msg of newMessages) {
+        if (!isCurrentInbox()) return false
         dispatchIncomingMessage(
           {
             channel_id: ch.id,
@@ -243,14 +262,17 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
           !seeding,
         )
       }
+      return isCurrentInbox()
     }
 
-    const pollInboxForNewMessages = async () => {
-      if (disposed || navigator.onLine === false) return
-      const session = getSession()
-      if (!session?.user?.id) return
-      if (inboxPollInFlight) return
-      inboxPollInFlight = true
+    const pollInboxForNewMessages = async (): Promise<boolean> => {
+      if (disposed || navigator.onLine === false) return false
+      syncInboxSession()
+      const key = inboxSessionKey
+      if (!key) return false
+      const generation = inboxSessionGeneration
+      const isCurrentInbox = () =>
+        !disposed && generation === inboxSessionGeneration && currentInboxSessionKey() === key
       const seeding = !inboxSeededRef.current
       const workspaceIds = collaborationRealtimeWorkspaceIds()
       try {
@@ -259,22 +281,32 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
             listWorkspaceChannels(workspaceId, { pageSize: 100 }).catch(() => null),
           ),
         )
+        if (!isCurrentInbox()) return false
+        const receivedSnapshot = lists.some((list) => list !== null)
+        let activity = seeding && receivedSnapshot
         const seenChannels = new Set<string>()
         for (const res of lists) {
           if (!res) continue
           for (const ch of res.items) {
+            if (!isCurrentInbox()) return false
             if (seenChannels.has(ch.id)) continue
             seenChannels.add(ch.id)
-            await ingestChannelInbox(ch, seeding)
+            activity = (await ingestChannelInbox(ch, seeding, isCurrentInbox)) || activity
           }
         }
-        inboxSeededRef.current = true
+        if (!isCurrentInbox()) return false
+        if (receivedSnapshot) inboxSeededRef.current = true
+        return activity
       } catch {
-        // collaboration-context may be down
-      } finally {
-        inboxPollInFlight = false
+        return false
       }
     }
+
+    const inboxPoller = createInboxPoller({
+      poll: pollInboxForNewMessages,
+      setTimeout: (callback, delay) => window.setTimeout(callback, delay),
+      clearTimeout: (timer) => window.clearTimeout(timer),
+    })
 
     const closeAllSockets = () => {
       for (const ws of sockets.values()) closeWebSocketQuietly(ws)
@@ -300,7 +332,8 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
             return
           }
           if (parsed.type === 'message.sent' && parsed.payload?.channel_id && parsed.payload.message_id) {
-            dispatchIncomingMessage(parsed.payload, true)
+            syncInboxSession()
+            if (dispatchIncomingMessage(parsed.payload, true)) inboxPoller.activity()
             return
           }
           if (parsed.type === 'channel.read' && parsed.payload?.channel_id) {
@@ -413,12 +446,18 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
     }
 
     const onVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') void pollInboxForNewMessages()
+      if (document.visibilityState === 'visible') inboxPoller.refresh()
+    }
+
+    const onActive = () => {
+      connect()
+      if (syncInboxSession()) inboxPoller.refresh()
     }
 
     connect()
-    const stopSessionActive = onSessionActive(connect)
+    const stopSessionActive = onSessionActive(onActive)
     const stopSessionCleared = onSessionCleared(() => {
+      resetInboxSession(null)
       sessionKey = null
       socketGeneration += 1
       clearReconnect()
@@ -428,8 +467,8 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
       connect()
       onVisibilityOrFocus()
     }
-    void pollInboxForNewMessages()
-    inboxPollTimer = window.setInterval(() => void pollInboxForNewMessages(), INBOX_POLL_MS)
+    inboxPoller.refresh()
+    window.addEventListener(CHAT_INBOX_ACTIVITY_EVENT, inboxPoller.activity)
     document.addEventListener('visibilitychange', onVisibilityOrFocus)
     window.addEventListener('focus', onVisibilityOrFocus)
     window.addEventListener('online', onOnline)
@@ -440,7 +479,8 @@ export function useCollaborationPresenceRealtime(onPresenceUpdated: PresenceReal
       stopSessionActive?.()
       stopSessionCleared()
       clearReconnect()
-      clearInboxPoll()
+      inboxPoller.dispose()
+      window.removeEventListener(CHAT_INBOX_ACTIVITY_EVENT, inboxPoller.activity)
       document.removeEventListener('visibilitychange', onVisibilityOrFocus)
       window.removeEventListener('focus', onVisibilityOrFocus)
       window.removeEventListener('online', onOnline)
