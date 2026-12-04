@@ -1,8 +1,8 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { readBuildMetadata, versionJsonPlugin } from './build-metadata.mjs'
 import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
-import { execSync } from 'child_process'
 import { readFileSync } from 'fs'
 import { devCookieAuth } from './scripts/dev-cookie-auth'
 
@@ -18,13 +18,7 @@ function localDevHttps() {
 
 const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'))
 
-function gitShortHash(): string {
-  try {
-    return execSync('git rev-parse --short HEAD', { cwd: __dirname }).toString().trim()
-  } catch {
-    return 'dev'
-  }
-}
+const buildMetadata = readBuildMetadata(__dirname)
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -38,10 +32,12 @@ export default defineConfig({
   },
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version as string),
-    __APP_BUILD_HASH__: JSON.stringify(gitShortHash()),
+    __APP_BUILD_HASH__: JSON.stringify(buildMetadata.gitSha ?? 'dev'),
+    __APP_BUILD_METADATA__: JSON.stringify(buildMetadata),
   },
   plugins: [
     react(),
+    versionJsonPlugin(buildMetadata),
     devCookieAuth('tectona-spa', process.env.W06_LOCAL_SCOPED_AUTH === '1', {
       identity: process.env.W06_LOCAL_IDENTITY_ORIGIN,
       org: process.env.W06_LOCAL_ORG_ORIGIN,
