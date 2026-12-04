@@ -12,6 +12,12 @@ export type ChatMessageRealtimePayload = {
 }
 
 export const CHAT_MESSAGE_RECEIVED_EVENT = 'tectona:chat-message-received'
+export const CHAT_INBOX_ACTIVITY_EVENT = 'tectona:chat-inbox-activity'
+
+export function emitChatInboxActivity(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CHAT_INBOX_ACTIVITY_EVENT))
+}
+
 export const CHAT_CHANNEL_RECEIPT_EVENT = 'tectona:chat-channel-receipt'
 export const NOTIFICATIONS_UPDATED_EVENT = 'tectona:notifications-updated'
 

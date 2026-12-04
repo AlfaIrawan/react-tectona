@@ -4,6 +4,7 @@
  */
 
 import { withOacContentSha256 } from '@/lib/oacSigning'
+import { emitChatInboxActivity } from '@/lib/chat/chatRealtimeEvents'
 import { decodePeopleChatBody } from '@/lib/chat/peopleChatMessagePayload'
 import { apiFetch, tectonaServiceHeaders } from './httpClient'
 import { TECTONA_APP_ID } from './notificationApi'
@@ -644,5 +645,7 @@ export async function sendChannelMessage(
     const err = await res.json().catch(() => ({}))
     throw new Error((err as { error?: { message?: string } })?.error?.message ?? res.statusText)
   }
-  return res.json()
+  const message: CollaborationMessageApi = await res.json()
+  emitChatInboxActivity()
+  return message
 }
